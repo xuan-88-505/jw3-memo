@@ -238,6 +238,19 @@ describe("normName / similarity", () => {
 });
 
 describe("matchScan", () => {
+  it.each([0, 3, 6])("导入橙武精 %i 时保留截图值，不按手动换装拉满", refine => {
+    const m = matchScan(
+      catalog(),
+      scan([item("武器", "渊穆剑", { refine, gems: [4, 5, 7] })])
+    );
+    expect(m.input.slots._12).toEqual({
+      id: 30,
+      refine,
+      gems: [4, 5, 7],
+      enchant: null,
+    });
+  });
+
   it("全身都对上：两个戒指各占一个位置，精炼和五行石照截图", () => {
     const m = matchScan(
       catalog(),

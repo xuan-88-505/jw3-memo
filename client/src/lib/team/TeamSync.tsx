@@ -75,6 +75,7 @@ import {
   applyPushResults,
   batches,
   buildChange,
+  canPush,
   filterPending,
   mergePending,
   planConflict,
@@ -82,6 +83,7 @@ import {
   planPush,
   prepareJoin,
   prepareLeave,
+  refreshUploadedNote,
   tooLarge,
   type Op,
   type Outgoing,
@@ -337,7 +339,8 @@ interface EngineDeps {
   setStatus: (s: TeamStatus) => void;
 }
 
-function createEngine(d: EngineDeps) {
+/** 数据层依赖注入入口；测试可替换传输，不连接实际团队或存储。 */
+export function createEngine(d: EngineDeps) {
   let running: Promise<void> | null = null;
   let queued: "full" | "push" | null = null;
   let backoffUntil = 0;
@@ -498,7 +501,24 @@ function createEngine(d: EngineDeps) {
         }
         return applyOps(c, ops);
       });
-    return { out: ready, failed };
+    const latest = collectionsOf(d.state());
+    return {
+      out: ready.flatMap(o => {
+        const refreshed = refreshUploadedNote(o, latest, map, myId);
+        if (
+          refreshed?.kind === "link" &&
+          !canPush(
+            "link",
+            { data: refreshed.data },
+            d.account()?.shadow[o.key],
+            me(d.state())?.role
+          )
+        )
+          return [];
+        return refreshed ? [refreshed] : [];
+      }),
+      failed,
+    };
   }
 
   function handleConflict(

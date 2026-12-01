@@ -8,6 +8,17 @@ import { tx } from "@/lib/i18n";
 
 export type LinkVisibility = "team" | "private";
 
+export interface NoteDraft {
+  title: string;
+  body: string;
+  images: NoteImage[];
+  /** 空字符串表示不分组；列表名不改变可见范围 */
+  list: string;
+  visibility: LinkVisibility;
+  /** 与 images 一一对应，位置按 body 的 UTF-16 下标；省略表示全部放在正文末尾 */
+  imageOffsets?: number[];
+}
+
 export interface SharedLink {
   id: string;
   /** 图片条目没有网址，是空字符串 */
@@ -16,11 +27,71 @@ export interface SharedLink {
   title: string;
   by: string;
   at: string;
+  /** 笔记最近保存时间；旧条目没有时沿用 at */
+  updatedAt?: string;
   visibility: LinkVisibility;
   /** 有图片就是图片条目：点开看大图，不跳转 */
   image?: NoteImage;
   /** 用户写的备注；有备注时列表第二行显示备注，不显示网址 */
   note?: string;
+  /** 新笔记的正文；未定义时才从旧 note + url 读取 */
+  body?: string;
+  images?: NoteImage[];
+  list?: string;
+  imageOffsets?: number[];
+}
+
+// Symbol 随对象展开保留，但不会进入 JSON / 团队协议，避免把旧快照重复上传。
+const NOTE_BASE = Symbol("record-note-base");
+type BasedNoteDraft = NoteDraft & {
+  [NOTE_BASE]?: { id: string; snapshot: string };
+};
+
+/** 旧网址和备注一起进入正文，原图、标题和权限不变；不自动改写存量数据。 */
+export function noteDraft(link: SharedLink): NoteDraft {
+  const legacy = link.note ?? "";
+  const body =
+    link.body ??
+    (link.url && !legacy.includes(link.url)
+      ? `${legacy}${legacy ? "\n\n" : ""}${link.url}`
+      : legacy);
+  const images = (link.images ?? (link.image ? [link.image] : [])).map(im => ({
+    ...im,
+  }));
+  const draft: BasedNoteDraft = {
+    title: link.title,
+    body,
+    images,
+    list: link.list ?? "",
+    visibility: link.visibility,
+    ...(link.imageOffsets ? { imageOffsets: [...link.imageOffsets] } : {}),
+  };
+  draft[NOTE_BASE] = { id: link.id, snapshot: JSON.stringify(draft) };
+  return draft;
+}
+
+/** 防止仍打开的旧编辑草稿覆盖同一条目刚收到的改动；手写草稿没有基线。 */
+export function isCurrentNoteDraft(
+  draft: NoteDraft,
+  link: SharedLink
+): boolean {
+  const base = (draft as BasedNoteDraft)[NOTE_BASE];
+  return (
+    !base ||
+    (base.id === link.id && base.snapshot === JSON.stringify(noteDraft(link)))
+  );
+}
+
+/** 没写标题时用正文首个非空行；仅有图片沿用现有「图片」文案。 */
+export function noteTitle(draft: NoteDraft): string {
+  return (
+    draft.title.trim() ||
+    draft.body
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .find(Boolean) ||
+    (draft.images.length ? tx("图片") : "")
+  );
 }
 
 /** 常见站点的中文名，用于自动起名和显示来源 */

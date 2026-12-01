@@ -87,6 +87,8 @@ export function canPush(
   role: TeamRole | undefined
 ): boolean {
   if (kind === "scheme") return isEditor(role);
+  // 笔记延续原界面 canEdit：即使服务器允许拥有者写，也不扩大只读成员权限。
+  if (kind === "link" && !isEditor(role)) return false;
   if (kind === "raidLog" || kind === "blacklist") {
     if (local) return isEditor(role);
     return role === "admin" || shadow?.m === 1;
@@ -151,9 +153,12 @@ export function planPull(
       continue;
     }
 
+    const mapped = fromServer(r.kind, r.data, myId, r.ownerId);
     const remote = localizeImages(
       r.kind,
-      fromServer(r.kind, r.data, myId, r.ownerId)
+      r.kind === "link" && mapped && typeof mapped === "object"
+        ? { ...mapped, id: r.id, visibility: r.visibility }
+        : mapped
     );
     const rh = hashJson(remote);
     if (L && L.hash === rh) {
@@ -223,6 +228,34 @@ export interface PushPlan {
   out: Outgoing[];
   /** 本机删了但没权限删的：只去掉影子，不推 */
   drop: string[];
+}
+
+/** 上传期间可能编辑、改成私有或删除；笔记不能继续发上传前的旧快照。 */
+export function refreshUploadedNote(
+  outgoing: Outgoing,
+  c: Collections,
+  uploaded: Map<string, string>,
+  myId: string
+): Outgoing | null {
+  if (outgoing.kind !== "link" || outgoing.data === null) return outgoing;
+  const latest = c.links.find(l => l.id === outgoing.id);
+  if (!latest || latest.by !== ME_ID) return null;
+  const data = replaceImages("link", latest, uploaded);
+  // 用户又加了尚未上传的新图，下一轮先上传，不能内嵌进实体 JSON。
+  if (imagesOf("link", data).some(isDataUrl)) return null;
+  return {
+    ...outgoing,
+    data,
+    hash: hashJson(data),
+    uploads: [],
+    change: buildChange(
+      "link",
+      outgoing.id,
+      data,
+      outgoing.change.baseVersion,
+      myId
+    ),
+  };
 }
 
 export function buildChange(

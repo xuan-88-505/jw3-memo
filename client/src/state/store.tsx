@@ -1,4 +1,8 @@
 import { clampSize, type PanelSize } from "@/lib/panelSize";
+import { flushSync } from "react-dom";
+import { nanoid } from "nanoid";
+import { canWriteRecordNote, recordNoteChange } from "@/lib/recordNotes";
+export { canWriteRecordNote } from "@/lib/recordNotes";
 import {
   installPanelHoldListener,
   isDataHold,
@@ -56,6 +60,7 @@ import {
   seedLinks,
   visibleLinks,
   type LinkVisibility,
+  type NoteDraft,
   type SharedLink,
 } from "@/data/links";
 import { MODES } from "@/data/types";
@@ -402,8 +407,38 @@ function readCoachSeen() {
   }
 }
 
+/** 网页原型没有 data.json；记录笔记单独持久化，桌面仍只认 data.json。 */
+const RECORD_NOTES_KEY = "tongdiao.recordNotes.v1";
+function readRecordLinks(): SharedLink[] {
+  if (!IS_DESKTOP && typeof window !== "undefined") {
+    try {
+      const raw = localStorage.getItem(RECORD_NOTES_KEY);
+      if (raw !== null) {
+        const links: unknown = JSON.parse(raw);
+        if (
+          Array.isArray(links) &&
+          links.every(
+            l =>
+              l &&
+              typeof l.id === "string" &&
+              typeof l.by === "string" &&
+              typeof l.title === "string" &&
+              typeof l.url === "string" &&
+              (l.visibility === "team" || l.visibility === "private")
+          )
+        )
+          return links;
+      }
+    } catch {
+      // 损坏或被禁用时不覆盖桌面数据，网页退回示例。
+    }
+  }
+  return seedLinks(ME_ID);
+}
+
 const initialState: ProtoState = {
   ...seedData(),
+  links: readRecordLinks(),
   notes: readNotes("c1"),
   loadouts: { lo1: seedLoadoutZixia(), lo2: seedLoadoutZixiaAlt() },
   activeLoadoutId: "lo1",
@@ -985,9 +1020,13 @@ function siblingsOf(s: ProtoState, xinfa: string) {
 
 let toastSeq = 1;
 
+type NoteChange = (s: ProtoState) => { id: string; links: SharedLink[] } | null;
+type CommitNote = (change: NoteChange) => Promise<string | null>;
+
 function useActions(
   dispatch: React.Dispatch<Action>,
-  stateRef: React.MutableRefObject<ProtoState>
+  stateRef: React.MutableRefObject<ProtoState>,
+  noteCommit: React.MutableRefObject<CommitNote>
 ) {
   const patch = useCallback(
     (p: Partial<ProtoState>) => dispatch({ type: "patch", patch: p }),
@@ -2089,8 +2128,24 @@ function useActions(
           id ? tx("已保存修改") : tx("已加入避雷名单")
         );
       },
+      /** 返回 id 表示本机已确认写入。失败不把新条目送入列表或团队同步。 */
+      saveRecordNote: async (id: string | null, draft: NoteDraft) => {
+        const createdId = `l${nanoid()}`;
+        const at = new Date().toISOString();
+        const savedId = await noteCommit.current(s =>
+          recordNoteChange(s, id, draft, createdId, at)
+        );
+        if (savedId)
+          toast(
+            "manager",
+            "success",
+            id === null ? tx("已记下") : tx("已保存修改")
+          );
+        return savedId;
+      },
       // 记录：链接。返回实际加了几条（已有的地址跳过）
       addLinks: (urls: string[], visibility: LinkVisibility) => {
+        if (!canWriteRecordNote(stateRef.current)) return 0;
         const have = new Set(
           visibleLinks(stateRef.current.links, ME_ID).map(l => l.url)
         );
@@ -2103,7 +2158,7 @@ function useActions(
           title: autoTitle(url),
           by: ME_ID,
           at: new Date(now - i).toISOString(),
-          visibility,
+          visibility: stateRef.current.team ? visibility : "private",
         }));
         if (added) update(st => ({ links: [...items, ...st.links] }));
         const dup = urls.length - added;
@@ -2125,7 +2180,7 @@ function useActions(
         items: { image: NoteImage; title: string }[],
         visibility: LinkVisibility
       ) => {
-        if (!items.length) return;
+        if (!items.length || !canWriteRecordNote(stateRef.current)) return;
         const now = Date.now();
         const fresh: SharedLink[] = items.map((it, i) => ({
           id: `l${(now + i).toString(36)}i${randSuffix()}`,
@@ -2133,7 +2188,7 @@ function useActions(
           title: it.title,
           by: ME_ID,
           at: new Date(now - i).toISOString(),
-          visibility,
+          visibility: stateRef.current.team ? visibility : "private",
           image: it.image,
         }));
         update(st => ({ links: [...fresh, ...st.links] }));
@@ -2149,19 +2204,47 @@ function useActions(
         id: string,
         input: Pick<SharedLink, "title" | "url" | "visibility" | "note">
       ) => {
-        update(s => ({
-          links: s.links.map(l => (l.id === id ? { ...l, ...input } : l)),
-        }));
-        toast("manager", "success", tx("已保存修改"));
-      },
-      deleteLink: (id: string) => {
-        const isImage = !!stateRef.current.links.find(l => l.id === id)?.image;
-        update(s => ({ links: s.links.filter(l => l.id !== id) }));
-        toast(
-          "manager",
-          "success",
-          isImage ? tx("已删除图片") : tx("已删除链接")
+        let saved = false;
+        flushSync(() =>
+          update(s => {
+            const matches = s.links.filter(l => l.id === id);
+            if (matches.length !== 1 || !canWriteRecordNote(s, matches[0]))
+              return {};
+            saved = true;
+            return {
+              links: s.links.map(l => {
+                if (l.id !== id) return l;
+                const next = {
+                  ...l,
+                  title: input.title,
+                  url: input.url,
+                  note: input.note,
+                  visibility: s.team ? input.visibility : ("private" as const),
+                };
+                // 旧动作仍能修改新笔记，不让 body 留着旧内容而遮住刚保存的备注。
+                if (l.body !== undefined) {
+                  next.body = input.note ?? "";
+                  if (input.url && !next.body.includes(input.url))
+                    next.body += `${next.body ? "\n\n" : ""}${input.url}`;
+                  if (next.body !== l.body) next.imageOffsets = undefined;
+                }
+                return next;
+              }),
+            };
+          })
         );
+        if (saved && !isDataHold())
+          toast("manager", "success", tx("已保存修改"));
+      },
+      deleteLink: async (id: string) => {
+        const deleted = await noteCommit.current(s => {
+          const matches = s.links.filter(l => l.id === id);
+          if (matches.length !== 1 || !canWriteRecordNote(s, matches[0]))
+            return null;
+          return { id, links: s.links.filter(l => l.id !== id) };
+        });
+        if (deleted) toast("manager", "success", tx("已删除笔记"));
+        return !!deleted;
       },
       deleteBlack: (id: string) => {
         update(s => ({ blacklist: s.blacklist.filter(b => b.id !== id) }));
@@ -2181,7 +2264,7 @@ function useActions(
           s.team ? { team: { ...s.team, inviteCode: newInviteCode() } } : {}
         ),
     };
-  }, [patch, update, stateRef]);
+  }, [patch, update, stateRef, noteCommit]);
 }
 
 export type ProtoActions = ReturnType<typeof useActions>;
@@ -2220,8 +2303,9 @@ export function ProtoProvider({
     }
     dispatch(a);
   }, []);
-  const actions = useActions(gated, stateRef);
-  const ready = useDesktopData(state, stateRef, dispatch, actions);
+  const noteCommit = useRef<CommitNote>(async () => null);
+  const actions = useActions(gated, stateRef, noteCommit);
+  const ready = useDesktopData(state, stateRef, dispatch, actions, noteCommit);
   useEffect(() => {
     let last = 0;
     return onHoldBlocked(() => {
@@ -2244,6 +2328,14 @@ export function ProtoProvider({
       /* 浏览器禁用本地存储时，只在本次打开期间记住 */
     }
   }, [state.notes]);
+  useEffect(() => {
+    if (IS_DESKTOP) return;
+    try {
+      localStorage.setItem(RECORD_NOTES_KEY, JSON.stringify(state.links));
+    } catch {
+      // 存储不可用或超额时仍可导出当前内存数据。
+    }
+  }, [state.links]);
   // 关注的心法存到本地；没改过时不写，继续用默认值
   useEffect(() => {
     try {
@@ -2311,7 +2403,8 @@ function useDesktopData(
   state: ProtoState,
   stateRef: React.MutableRefObject<ProtoState>,
   dispatch: React.Dispatch<Action>,
-  actions: ProtoActions
+  actions: ProtoActions,
+  noteCommit: React.MutableRefObject<CommitNote>
 ) {
   const [ready, setReady] = useState(!IS_DESKTOP);
   /** 文件里现在的内容。读到的和要写的一样时不写，避免两个窗口来回通知 */
@@ -2472,6 +2565,55 @@ function useDesktopData(
         }
       }
       return false;
+    });
+  // 显式保存不能像背景更新那样等 300ms。先写盘再发布这一条；失败可在原稿上重试。
+  // 使用同一把锁和 expected 比较，其他窗口的数据及写入期间本窗口的其他改动均保留。
+  noteCommit.current = change =>
+    withLock(async () => {
+      if (!ready) return null;
+      try {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const raw = IS_DESKTOP ? await loadData() : null;
+          if (isDataHold()) {
+            notifyHoldBlocked();
+            return null;
+          }
+          if (raw && raw !== lastJson.current) {
+            const theirs = parseData(raw);
+            if (!theirs) return null;
+            mergeFrom(raw, theirs);
+          }
+          const current = stateRef.current;
+          const next = change(current);
+          if (!next) return null;
+          if (IS_DESKTOP) {
+            const json = serializeData({ ...current, links: next.links });
+            try {
+              await saveData(json, raw ?? "");
+            } catch (e) {
+              if (isSaveConflict(e)) continue;
+              throw e;
+            }
+            lastJson.current = json;
+          } else {
+            localStorage.setItem(RECORD_NOTES_KEY, JSON.stringify(next.links));
+          }
+          // 仅替换事务涉及的 id，而不是以写盘前的数组覆盖其他笔记。
+          const item = next.links.find(l => l.id === next.id);
+          const commit = (s: ProtoState) => ({
+            links: !item
+              ? s.links.filter(l => l.id !== next.id)
+              : s.links.some(l => l.id === next.id)
+                ? s.links.map(l => (l.id === next.id ? item : l))
+                : [item, ...s.links],
+          });
+          flushSync(() => dispatch({ type: "update", fn: commit }));
+          return next.id;
+        }
+      } catch (err) {
+        console.error("写入笔记失败", err);
+      }
+      return null;
     });
   // 一键更新前的写盘。数据还没读进来时这个窗口不会有改动，也不能写（会用空数据盖掉文件）
   const strictRef = useRef<() => Promise<boolean>>(() => Promise.resolve(true));

@@ -218,6 +218,8 @@ export function imagesOf(kind: EntityKind, data: unknown): string[] {
   } else if (kind === "link") {
     const im = d.image as NoteImage | undefined;
     if (im) out.push(im.src);
+    for (const image of (d.images as NoteImage[] | undefined) ?? [])
+      out.push(image.src);
   } else if (kind === "character") {
     const av = d.avatar as { kind: string; src?: string } | undefined;
     if (av?.kind === "upload" && av.src) out.push(av.src);
@@ -237,8 +239,14 @@ export function replaceImages(
     map.has(im.src) ? { ...im, src: map.get(im.src)! } : im;
   if (kind === "raidLog" || kind === "blacklist")
     return { ...d, images: ((d.images as NoteImage[]) ?? []).map(re) };
-  if (kind === "link" && d.image)
-    return { ...d, image: re(d.image as NoteImage) };
+  if (kind === "link")
+    return {
+      ...d,
+      ...(d.image ? { image: re(d.image as NoteImage) } : {}),
+      ...(Array.isArray(d.images)
+        ? { images: (d.images as NoteImage[]).map(re) }
+        : {}),
+    };
   if (kind === "character") {
     const av = d.avatar as { kind: string; src?: string } | undefined;
     if (av?.kind === "upload" && av.src && map.has(av.src))
@@ -276,8 +284,15 @@ export class Draft {
       const i = list.findIndex(x => x.id === id);
       if (data === null) {
         if (i >= 0) list.splice(i, 1);
-      } else if (i >= 0) list[i] = data as { id: string };
-      else list.push(data as { id: string });
+      } else {
+        // 笔记的身份以协议外层 id 为准，不让内容中的旧/伪造 id 新增另一条。
+        const value =
+          kind === "link"
+            ? { ...(data as object), id }
+            : (data as { id: string });
+        if (i >= 0) list[i] = value;
+        else list.push(value);
+      }
     };
     const rec = (k: "loadouts" | "notes") => {
       const r = this.own(k) as Record<string, unknown>;

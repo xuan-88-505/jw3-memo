@@ -19,6 +19,7 @@ export default defineConfig({
       "server/**/*.spec.ts",
       "client/src/lib/team/**/*.test.ts",
       "client/src/lib/*.test.ts",
+      "client/src/components/manager/records/*.test.ts",
     ],
   },
 });

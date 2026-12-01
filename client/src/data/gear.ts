@@ -415,10 +415,11 @@ export function itemOf(
 }
 
 /**
- * 部位换上一件装备：精炼拉满；五行石按孔继承原来的等级，
+ * 部位换上不同装备：精炼拉满，同件重选不改；五行石按孔继承原来的等级，
  * 多出来的孔用原来最高的等级（原来没孔就 8 级）。小附魔保留。
  */
 export function equipSlot(slot: GearSlot, def: EquipDef): GearSlot {
+  if (slot.def?.id === def.id) return slot;
   const fallback = slot.gems.length ? Math.max(...slot.gems) : GEM_MAX;
   const gems = def.holes.map((_, i) => slot.gems[i] ?? fallback);
   const refine = maxRefine(def);

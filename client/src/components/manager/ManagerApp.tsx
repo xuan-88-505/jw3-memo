@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Loader2, Pencil } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { OfflineBar, ToastStack } from "@/components/common/overlay";
 import { NavIcon } from "@/components/brand/NavIcon";
 import { Avatar } from "@/components/common/ui";
@@ -44,6 +44,13 @@ function readSidebarCollapsed() {
 export function ManagerApp() {
   const { state, actions } = useProto();
   const session = useTeam();
+  const noteGuard = useRef<((leave: () => void) => void) | null>(null);
+  const selectSection = (next: Parameters<typeof actions.setSection>[0]) => {
+    if (next === "records" && state.managerSection === "records") return;
+    const leave = () => actions.setSection(next);
+    if (noteGuard.current) noteGuard.current(leave);
+    else leave();
+  };
   const loading = state.dataState === "loading";
   const self = me(state);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -106,7 +113,7 @@ export function ManagerApp() {
               items={navOrder(state).map(k => NAV_BY_KEY[k])}
               activeKey={state.managerSection}
               disabled={loading}
-              onSelect={actions.setSection}
+              onSelect={selectSection}
               onReorder={actions.setNavOrder}
               collapsed={collapsed}
             />
@@ -115,7 +122,7 @@ export function ManagerApp() {
             <button
               type="button"
               disabled={loading}
-              onClick={() => actions.setSection("settings")}
+              onClick={() => selectSection("settings")}
               aria-current={
                 state.managerSection === "settings" ? "page" : undefined
               }
@@ -244,7 +251,9 @@ export function ManagerApp() {
                   <span className={cn(collapsed && "sr-only")}>
                     {status.label}
                   </span>
-                  {statusTitle && <span className="sr-only">{statusTitle}</span>}
+                  {statusTitle && (
+                    <span className="sr-only">{statusTitle}</span>
+                  )}
                 </span>
               )}
             </div>
@@ -295,7 +304,9 @@ export function ManagerApp() {
             <div className="scroll-thin h-full overflow-y-auto px-8 pb-10 pt-7">
               <div className="flex min-h-full max-w-[1040px] flex-col">
                 {state.managerSection === "characters" && <CharactersView />}
-                {state.managerSection === "records" && <RecordsView />}
+                {state.managerSection === "records" && (
+                  <RecordsView noteGuard={noteGuard} />
+                )}
                 {state.managerSection === "team" && <TeamView />}
               </div>
             </div>

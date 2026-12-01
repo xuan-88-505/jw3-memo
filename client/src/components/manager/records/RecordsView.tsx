@@ -1,11 +1,13 @@
 import { Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Btn } from "@/components/common/ui";
 import { cn } from "@/lib/utils";
 import { canEdit, isOnline, useProto } from "@/state/store";
 import { SectionHeader } from "../shared";
 import { BlacklistTab, type BlackEditing } from "./BlacklistTab";
-import { LinksTab } from "./LinksTab";
+import { RecordNoteList } from "./RecordNoteList";
+import { RecordNotePage, type NoteLeaveGuard } from "./RecordNotePage";
+import { canWriteRecordNote } from "@/lib/recordNotes";
 import { RaidLogTab } from "./RaidLogTab";
 import { ME_ID } from "@/data/seed";
 import { visibleLinks } from "@/data/links";
@@ -13,7 +15,7 @@ import { tx } from "@/lib/i18n";
 
 type Tab = "raid" | "black" | "links";
 
-export function RecordsView() {
+export function RecordsView({ noteGuard }: { noteGuard: NoteLeaveGuard }) {
   const { state } = useProto();
   const [tab, setTab] = useState<Tab>("raid");
   const [raidEditing, setRaidEditing] = useState<string | "new" | null>(null);
@@ -25,22 +27,78 @@ export function RecordsView() {
       ? tx("离线时不能修改")
       : undefined;
 
+  const [editingNote, setEditingNote] = useState<{ id: string | null } | null>(
+    null
+  );
+  const focusTarget = useRef<string | undefined>(undefined);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const closeNote = (id?: string) => {
+    focusTarget.current = id ?? "";
+    setEditingNote(null);
+  };
+  useEffect(() => {
+    if (editingNote || focusTarget.current === undefined) return;
+    const id = focusTarget.current;
+    focusTarget.current = undefined;
+    const row =
+      id &&
+      Array.from(
+        viewRef.current?.querySelectorAll<HTMLButtonElement>(
+          "[data-record-note-id]"
+        ) ?? []
+      ).find(b => b.dataset.recordNoteId === id);
+    (row || addRef.current)?.focus();
+  }, [editingNote]);
+  const readable = visibleLinks(state.links, ME_ID);
+  if (editingNote) {
+    const existing = readable.find(n => n.id === editingNote.id);
+    if (editingNote.id !== null && !existing)
+      return (
+        <div>
+          <p role="status" className="mb-4 text-paper-2">
+            {tx("笔记已不可用")}
+          </p>
+          <Btn onClick={() => closeNote()}>{tx("返回笔记列表")}</Btn>
+        </div>
+      );
+    return (
+      <RecordNotePage
+        key={editingNote.id ?? "new"}
+        link={existing}
+        guard={noteGuard}
+        onClose={closeNote}
+      />
+    );
+  }
   const tabs: { key: Tab; label: string; count: number }[] = [
     { key: "raid", label: tx("打本"), count: state.raidLogs.length },
     { key: "black", label: tx("避雷"), count: state.blacklist.length },
     {
       key: "links",
-      label: tx("链接"),
-      count: visibleLinks(state.links, ME_ID).length,
+      label: tx("笔记"),
+      count: readable.length,
     },
   ];
 
   return (
-    <div className="flex flex-1 flex-col">
+    <div ref={viewRef} className="flex flex-1 flex-col">
       <SectionHeader
         title={tx("记录")}
         right={
-          tab !== "links" && (
+          tab === "links" ? (
+            <Btn
+              variant="primary"
+              size="sm"
+              ref={addRef}
+              icon={<Plus className="h-3.5 w-3.5" />}
+              disabled={!canWriteRecordNote(state)}
+              title={lockReason}
+              onClick={() => setEditingNote({ id: null })}
+            >
+              {tx("添加")}
+            </Btn>
+          ) : (
             <Btn
               variant="primary"
               size="sm"
@@ -95,7 +153,7 @@ export function RecordsView() {
       ) : tab === "black" ? (
         <BlacklistTab editing={blackEditing} onEdit={setBlackEditing} />
       ) : (
-        <LinksTab />
+        <RecordNoteList onOpen={id => setEditingNote({ id })} />
       )}
     </div>
   );

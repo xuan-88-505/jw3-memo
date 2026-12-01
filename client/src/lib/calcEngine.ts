@@ -379,18 +379,19 @@ export function normSlot(
   };
 }
 
-/** 换一件装备：精炼、宝石等级、小附魔尽量沿用 */
+/** 手动换不同装备时精炼拉满；同件重选不改，宝石、小附魔沿用原规则。 */
 export function swapEquip(
   cat: CalcCatalog,
   idx: string,
   prev: CalcSlotInput | null,
   e: CalcEquip
 ): CalcSlotInput {
+  if (prev?.id === e.id) return prev;
   const holes = e.镶嵌孔数组?.length ?? 0;
   const fill = prev?.gems.length ? Math.max(...prev.gems) : 6;
   return normSlot(cat, idx, {
     id: e.id,
-    refine: prev ? prev.refine : e.最大精炼等级,
+    refine: e.最大精炼等级,
     gems: Array.from({ length: holes }, (_, i) => prev?.gems[i] ?? fill),
     enchant: prev?.enchant ?? null,
   })!;
