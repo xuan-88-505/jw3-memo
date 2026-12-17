@@ -1,4 +1,4 @@
-import { ImagePlus, Loader2, RotateCcw, X } from "lucide-react";
+import { Eye, ImagePlus, Loader2, Pencil, RotateCcw, X } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -6,6 +6,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { useImageViewer } from "@/components/common/ImageViewer";
 import {
@@ -15,6 +16,7 @@ import {
   type NoteImage,
 } from "@/lib/image";
 import { tx } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { useImageRetry } from "@/lib/useImageRetry";
 import { clipboardImages } from "./NoteImages";
 import {
@@ -32,7 +34,7 @@ import {
 
 type Caret = { key: string; start: number; end: number };
 const actionClass =
-  "inline-flex min-h-8 items-center justify-center gap-1.5 rounded px-2 text-xs text-paper-3 transition-colors hover:bg-paper/[0.06] hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cinnabar-text/60 disabled:pointer-events-none disabled:opacity-35";
+  "inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-[12px] text-paper-3 transition-colors hover:bg-paper/[0.06] hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cinnabar-text/60 disabled:pointer-events-none disabled:opacity-35";
 
 function fitTextArea(element: HTMLTextAreaElement) {
   element.style.height = "0px";
@@ -98,7 +100,7 @@ function NoteTextRun({
       placeholder={placeholder}
       rows={1}
       defaultValue={part.body}
-      className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[14px] leading-[1.85] text-paper caret-cinnabar-text placeholder:text-paper-3/75 outline-none focus-visible:bg-paper/[0.015]"
+      className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[14.5px] leading-[1.85] text-paper caret-cinnabar-text placeholder:text-paper-3/55 outline-none"
       style={{ minHeight: last ? 112 : 26 }}
       onChange={event => {
         onInput(part.key, event.currentTarget.value);
@@ -133,7 +135,7 @@ function NoteTextRun({
 
 function ReadText({ body }: { body: string }) {
   return (
-    <div className="whitespace-pre-wrap break-words text-[14px] leading-[1.85] text-paper [overflow-wrap:anywhere]">
+    <div className="whitespace-pre-wrap break-words text-[14.5px] leading-[1.85] text-paper [overflow-wrap:anywhere]">
       {noteTextLinks(body).map((part, index) =>
         part.href ? (
           <a
@@ -185,7 +187,7 @@ function NoteRaster({
       type="button"
       aria-label={label}
       onClick={event => onOpen(event.currentTarget)}
-      className="block max-w-full overflow-hidden rounded-md bg-paper/[0.025] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cinnabar-text/60"
+      className="block max-w-full overflow-hidden rounded-lg bg-paper/[0.025] text-left ring-1 ring-inset ring-paper/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cinnabar-text/60"
     >
       <img
         src={src}
@@ -229,11 +231,13 @@ function NotePicture({
 export function RecordNoteBody({
   initial,
   editable,
+  meta,
   onChange,
   onPending,
 }: {
   initial: { body: string; images: NoteImage[]; imageOffsets?: number[] };
   editable: boolean;
+  meta?: ReactNode;
   onChange: (value: {
     body: string;
     images: NoteImage[];
@@ -434,62 +438,75 @@ export function RecordNoteBody({
     return src ? [{ key: part.key, image: { ...part.image, src } }] : [];
   });
   const firstKey = parts[0].key;
+  const lastTextKey =
+    parts.findLast(part => part.kind === "text")?.key ?? firstKey;
+  const showToolbar = Boolean(meta) || editable;
   return (
-    <section className="w-full min-w-0" aria-labelledby={`${id}-label`}>
-      <div className="mb-3 flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 border-b border-paper/[0.07] pb-2">
-        {writing ? (
-          <label
-            id={`${id}-label`}
-            htmlFor={`${id}-${firstKey}`}
-            className="cursor-text text-xs font-medium text-paper-3"
-          >
-            {tx("正文")}
-          </label>
-        ) : (
-          <p id={`${id}-label`} className="text-xs font-medium text-paper-3">
-            {tx("正文")}
-          </p>
-        )}
-        <span className="flex-1" />
-        {editable && (
-          <>
-            {writing && (
+    <section className="w-full min-w-0" aria-label={tx("正文")}>
+      {showToolbar && (
+        <div className="mb-5 flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-paper/[0.07] pb-3.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {meta}
+          </div>
+          {editable && (
+            <div className="-mr-2 flex shrink-0 items-center gap-0.5">
+              {writing && (
+                <button
+                  type="button"
+                  className={actionClass}
+                  disabled={count >= NOTE_IMAGE_LIMIT}
+                  title={
+                    count >= NOTE_IMAGE_LIMIT
+                      ? tx("最多 {0} 张图片", NOTE_IMAGE_LIMIT)
+                      : tx("添加图片")
+                  }
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {tx("添加图片")}
+                </button>
+              )}
               <button
                 type="button"
-                className={actionClass}
-                disabled={count >= NOTE_IMAGE_LIMIT}
-                title={
-                  count >= NOTE_IMAGE_LIMIT
-                    ? tx("最多 {0} 张图片", NOTE_IMAGE_LIMIT)
-                    : tx("添加图片")
-                }
-                onMouseDown={event => event.preventDefault()}
-                onClick={() => fileInput.current?.click()}
+                className={cn(
+                  actionClass,
+                  reading &&
+                    "bg-paper/[0.07] text-paper-2 hover:bg-paper/[0.11] hover:text-paper"
+                )}
+                aria-pressed={reading}
+                onClick={() => {
+                  if (reading)
+                    focusAfterRender.current = caret.current ?? {
+                      key: firstKey,
+                      start: 0,
+                      end: 0,
+                    };
+                  setReading(value => !value);
+                }}
               >
-                <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                {tx("添加图片")}
+                {reading ? (
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {reading ? tx("编辑") : tx("阅读")}
               </button>
-            )}
-            <button
-              type="button"
-              className={actionClass}
-              aria-pressed={reading}
-              onClick={() => {
-                if (reading)
-                  focusAfterRender.current = caret.current ?? {
-                    key: firstKey,
-                    start: 0,
-                    end: 0,
-                  };
-                setReading(value => !value);
-              }}
-            >
-              {reading ? tx("编辑") : tx("阅读")}
-            </button>
-          </>
-        )}
-      </div>
-      <div className="min-h-[220px] min-w-0">
+            </div>
+          )}
+        </div>
+      )}
+      <div
+        className="min-h-[260px] min-w-0"
+        onClick={event => {
+          if (!writing || event.target !== event.currentTarget) return;
+          const field = fields.current.get(lastTextKey);
+          if (!field) return;
+          field.focus({ preventScroll: true });
+          const end = field.value.length;
+          field.setSelectionRange(end, end);
+        }}
+      >
         {parts.map((part, index) =>
           part.kind === "text" ? (
             writing ? (

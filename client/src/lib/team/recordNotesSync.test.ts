@@ -82,8 +82,10 @@ let base = "";
 let rows: Map<string, EntityRow>;
 let uploads: Uint8Array[];
 let pushes: EntityChange[][];
+let logoutCalls: string[];
 let onUpload: (() => void) | undefined;
 let failUpload = false;
+let pushMode: "ok" | "forbidden" | "server_error" | "unauthorized" = "ok";
 
 beforeAll(async () => {
   const app = express();
@@ -105,12 +107,23 @@ beforeAll(async () => {
   app.post("/api/team/push", express.json(), (req, res) => {
     const changes = req.body.changes as EntityChange[];
     pushes.push(changes);
+    if (pushMode === "unauthorized") {
+      return void res
+        .status(401)
+        .json({ error: "unauthorized", message: "登录已失效" });
+    }
+    if (pushMode === "server_error") {
+      return void res
+        .status(500)
+        .json({ error: "server_error", message: "服务器暂时不可用" });
+    }
     const results = changes.map(change => {
       const parsed = parseEntityChange(change);
       if (!parsed.ok) return parsed;
       const c = parsed.value;
       const existing = rows.get(c.id);
       if (
+        pushMode === "forbidden" ||
         !canWriteEntity({
           kind: c.kind,
           role: "viewer",
@@ -149,14 +162,55 @@ beforeAll(async () => {
     });
     res.json({ results, seq: 1 + results.filter(r => r.ok).length });
   });
+  app.post("/api/team/logout", (req, res) => {
+    logoutCalls.push(String(req.headers.authorization ?? ""));
+    res.json({ ok: true });
+  });
+  app.post("/api/team/create", express.json(), (_req, res) => {
+    res.status(201).json({
+      token: "new-team-token",
+      memberId: MY,
+      team: { id: "new-team", name: "新亲友团", inviteCode: "NEWCODE" },
+      members: [
+        {
+          id: MY,
+          nickname: "测试",
+          role: "admin",
+          color: "#9a4a3c",
+          avatar: null,
+          joinedAt: at,
+        },
+      ],
+    });
+  });
   app.get("/api/team/sync", (req, res) => {
     const viewer =
       req.headers.authorization === "Bearer other-test-member" ? "other" : MY;
+    const isNewTeam = req.headers.authorization === "Bearer new-team-token";
     res.json({
       seq: 2,
-      team: { id: "test-team", name: "测试团", inviteCode: null },
-      me: { memberId: viewer, role: "viewer", nickname: "测试" },
-      members: [],
+      team: {
+        id: isNewTeam ? "new-team" : "test-team",
+        name: isNewTeam ? "新亲友团" : "测试团",
+        inviteCode: isNewTeam ? "NEWCODE" : null,
+      },
+      me: {
+        memberId: viewer,
+        role: isNewTeam ? "admin" : "viewer",
+        nickname: "测试",
+      },
+      members: isNewTeam
+        ? [
+            {
+              id: MY,
+              nickname: "测试",
+              role: "admin",
+              color: "#9a4a3c",
+              avatar: null,
+              joinedAt: at,
+            },
+          ]
+        : [],
       entities: [...rows.values()].flatMap(row => {
         const r = visibleEntity(row, viewer, req.query.since !== "0");
         return r ? [r] : [];
@@ -178,8 +232,10 @@ beforeEach(() => {
   rows = new Map();
   uploads = [];
   pushes = [];
+  logoutCalls = [];
   onUpload = undefined;
   failUpload = false;
+  pushMode = "ok";
   const values = new Map([["tongdiao.apiBase", base]]);
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => values.get(k) ?? null,
@@ -190,18 +246,25 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function harness(link = note()) {
+function harness(
+  linkOrLinks: SharedLink | SharedLink[] = note(),
+  opts: { signedIn?: boolean } = {}
+) {
+  const links = Array.isArray(linkOrLinks) ? linkOrLinks : [linkOrLinks];
+  const signedIn = opts.signedIn ?? true;
   let state = {
     ...empty(),
-    links: [link],
-    team: { name: "测试团", inviteCode: "" },
+    links,
+    team: signedIn ? { name: "测试团", inviteCode: "" } : null,
     members: [{ id: "me", role: "editor" }],
     dataState: "normal",
   } as unknown as ProtoState;
-  let account: Account | null = {
-    ...newAccount("test-token", MY, "test-team"),
-    seq: 1,
-  };
+  let account: Account | null = signedIn
+    ? {
+        ...newAccount("test-token", MY, "test-team"),
+        seq: 1,
+      }
+    : null;
   const toast = vi.fn();
   const actions = {
     toast,
@@ -314,6 +377,41 @@ describe("记录笔记：真实客户端请求 → 本机内存协议 → 拉取
       h.engine.dispose();
     }
   });
+  it("新建默认仅自己可见，改为亲友团可见后团员可见，改回仅自己后团员收到移除记录", async () => {
+    const h = harness(note({ visibility: "private", images: [], image: undefined, imageOffsets: undefined }));
+    try {
+      await h.engine.run("push", { force: true });
+      expect(rows.get("record-note")!.visibility).toBe("private");
+      expect((await teamApi.sync("other-test-member", 0)).entities).toEqual([]);
+
+      // 改为亲友团可见并推送
+      h.change(s => ({
+        links: s.links.map(l => ({ ...l, visibility: "team" })),
+      }));
+      await h.engine.run("push", { force: true });
+      expect(rows.get("record-note")!.visibility).toBe("team");
+      const shared = (await teamApi.sync("other-test-member", 0)).entities;
+      expect(shared).toHaveLength(1);
+      expect(shared[0]).toMatchObject({
+        id: "record-note",
+        visibility: "team",
+        deleted: false,
+      });
+
+      // 再改回仅自己可见并推送，其他团员全量看不到、增量收到 deleted tombstone
+      h.change(s => ({
+        links: s.links.map(l => ({ ...l, visibility: "private" })),
+      }));
+      await h.engine.run("push", { force: true });
+      expect(rows.get("record-note")!.visibility).toBe("private");
+      expect((await teamApi.sync("other-test-member", 0)).entities).toEqual([]);
+      const removed = (await teamApi.sync("other-test-member", 1)).entities[0];
+      expect(removed).toMatchObject({ id: "record-note", deleted: true });
+      expect(removed).not.toHaveProperty("data");
+    } finally {
+      h.engine.dispose();
+    }
+  });
   it("上传期间条目被删除，不误重新创建；失败的图不会内嵌到 JSON", async () => {
     const deleted = harness();
     onUpload = () => deleted.change(() => ({ links: [] }));
@@ -357,6 +455,173 @@ describe("记录笔记：真实客户端请求 → 本机内存协议 → 拉取
       expect((pushes[0][0].data as SharedLink).images).toHaveLength(2);
     } finally {
       h.engine.dispose();
+    }
+  });
+  it("退团可选收回公开笔记：先推送私密并向团员发出移除记录，再退出登录", async () => {
+    const shared = note({
+      id: "shared",
+      by: "me",
+      visibility: "team",
+      images: [],
+      image: undefined,
+      imageOffsets: undefined,
+    });
+    const priv = note({
+      id: "priv",
+      by: "me",
+      visibility: "private",
+      images: [],
+      image: undefined,
+      imageOffsets: undefined,
+    });
+    const other = note({
+      id: "other",
+      by: "other",
+      visibility: "team",
+      images: [],
+      image: undefined,
+      imageOffsets: undefined,
+    });
+    const h = harness([shared, priv, other]);
+    try {
+      await h.engine.run("push", { force: true });
+      expect(rows.get("shared")!.visibility).toBe("team");
+      expect((await teamApi.sync("other-test-member", 0)).entities).toHaveLength(
+        1
+      );
+
+      const res = await h.engine.logout({ retractNotes: true });
+      expect(res).toEqual({ retracted: 1 });
+      expect(rows.get("shared")!.visibility).toBe("private");
+      expect((await teamApi.sync("other-test-member", 0)).entities).toEqual([]);
+      const removed = (await teamApi.sync("other-test-member", 1)).entities[0];
+      expect(removed).toMatchObject({ id: "shared", deleted: true });
+      expect(removed).not.toHaveProperty("data");
+      expect(logoutCalls).toEqual(["Bearer test-token"]);
+      expect(h.account()).toBeNull();
+      expect(h.state().team).toBeNull();
+      expect(h.state().links.map(l => [l.id, l.visibility])).toEqual([
+        ["shared", "private"],
+        ["priv", "private"],
+      ]);
+    } finally {
+      h.engine.dispose();
+    }
+  });
+  it("退团收回失败（无权限或服务端异常）时回滚公开状态并保留登录态，不调用 logout", async () => {
+    const shared = note({
+      id: "shared",
+      by: "me",
+      visibility: "team",
+      images: [],
+      image: undefined,
+      imageOffsets: undefined,
+    });
+    const h = harness([shared]);
+    try {
+      await h.engine.run("push", { force: true });
+      expect(rows.get("shared")!.visibility).toBe("team");
+
+      pushMode = "forbidden";
+      await expect(
+        h.engine.logout({ retractNotes: true })
+      ).rejects.toThrow("未能收回团内公开笔记");
+      expect(h.account()).not.toBeNull();
+      expect(h.state().team).not.toBeNull();
+      expect(h.state().links[0].visibility).toBe("team");
+      expect(rows.get("shared")!.visibility).toBe("team");
+      expect(logoutCalls).toEqual([]);
+
+      pushMode = "server_error";
+      await expect(
+        h.engine.logout({ retractNotes: true })
+      ).rejects.toThrow("未能收回团内公开笔记");
+      expect(h.account()).not.toBeNull();
+      expect(h.state().links[0].visibility).toBe("team");
+      expect(logoutCalls).toEqual([]);
+    } finally {
+      h.engine.dispose();
+    }
+  });
+  it("退团收回途中若令牌已失效（401），按失效退出处理并返回 expired 避免重复成功提示", async () => {
+    const shared = note({
+      id: "shared",
+      by: "me",
+      visibility: "team",
+      images: [],
+      image: undefined,
+      imageOffsets: undefined,
+    });
+    const h = harness([shared]);
+    try {
+      await h.engine.run("push", { force: true });
+      pushMode = "unauthorized";
+      const res = await h.engine.logout({ retractNotes: true });
+      expect(res).toEqual({ retracted: 0, expired: true });
+      expect(h.account()).toBeNull();
+      expect(h.state().team).toBeNull();
+      expect(h.state().links[0].visibility).toBe("private");
+      expect(h.toast).toHaveBeenCalledWith(
+        "manager",
+        "error",
+        expect.stringContaining("笔记已转为仅自己可见")
+      );
+    } finally {
+      h.engine.dispose();
+    }
+  });
+  it("默认退出不收回原团公开笔记，但本机副本自动转为仅自己可见；新建亲友团也不带入残留公开态", async () => {
+    const shared = note({
+      id: "shared",
+      by: "me",
+      visibility: "team",
+      images: [],
+      image: undefined,
+      imageOffsets: undefined,
+    });
+    const h = harness([shared]);
+    try {
+      await h.engine.run("push", { force: true });
+      const res = await h.engine.logout();
+      expect(res).toEqual({ retracted: 0 });
+      expect(rows.get("shared")!.visibility).toBe("team");
+      expect((await teamApi.sync("other-test-member", 0)).entities).toHaveLength(
+        1
+      );
+      expect(h.state().links[0].visibility).toBe("private");
+    } finally {
+      h.engine.dispose();
+    }
+
+    // 模拟本机残留旧 team 标记笔记与他人的笔记，直接建新团时须先私密化再同步
+    rows = new Map();
+    const stale = note({
+      id: "stale-team",
+      by: "me",
+      visibility: "team",
+      images: [],
+      image: undefined,
+      imageOffsets: undefined,
+    });
+    const stranger = note({
+      id: "stranger",
+      by: "other",
+      visibility: "team",
+      images: [],
+      image: undefined,
+      imageOffsets: undefined,
+    });
+    const h2 = harness([stale, stranger], { signedIn: false });
+    try {
+      await h2.engine.create({ teamName: "新亲友团", nickname: "测试" });
+      expect(h2.state().links.map(l => [l.id, l.visibility])).toEqual([
+        ["stale-team", "private"],
+      ]);
+      expect(rows.get("stale-team")!.visibility).toBe("private");
+      expect(rows.has("stranger")).toBe(false);
+      expect((await teamApi.sync("other-test-member", 0)).entities).toEqual([]);
+    } finally {
+      h2.engine.dispose();
     }
   });
 });
@@ -452,6 +717,16 @@ describe("记录笔记：映射和协议信任边界", () => {
     expect(planPush(c, acc(), MY, "viewer").out).toEqual([]);
     expect(prepareJoin(c).collections.links).toEqual(saved.links);
     expect(prepareLeave(c, null).links).toEqual(saved.links);
+    const withTeamNote = {
+      ...empty(),
+      links: [note({ id: "shared", by: "me", visibility: "team" }), note({ id: "other", by: "other", visibility: "team" })],
+    };
+    const left = prepareLeave(withTeamNote, null).links!;
+    expect(left.map(l => [l.id, l.visibility])).toEqual([["shared", "private"]]);
+    const joined = prepareJoin(withTeamNote).collections.links!;
+    expect(joined.map(l => [l.id, l.visibility])).toEqual([
+      ["shared", "private"],
+    ]);
     const outgoing = planPush(c, acc(), MY, "editor").out[0];
     expect(
       refreshUploadedNote(outgoing, { ...c, links: [] }, new Map(), MY)

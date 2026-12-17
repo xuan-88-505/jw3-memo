@@ -1,4 +1,4 @@
-import { ChevronLeft, FolderOpen, Trash2 } from "lucide-react";
+import { ChevronLeft, FolderOpen, Lock, Trash2, Users } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -8,7 +8,7 @@ import {
   type MutableRefObject,
 } from "react";
 import { InlineModal } from "@/components/common/overlay";
-import { Btn, IconBtn, Segmented } from "@/components/common/ui";
+import { Btn, IconBtn } from "@/components/common/ui";
 import { ME_ID } from "@/data/seed";
 import {
   isCurrentNoteDraft,
@@ -18,8 +18,10 @@ import {
   type SharedLink,
 } from "@/data/links";
 import { tx } from "@/lib/i18n";
-import { canWriteRecordNote } from "@/lib/recordNotes";
+import { canWriteRecordNote, newNoteDraft } from "@/lib/recordNotes";
+import { cn } from "@/lib/utils";
 import { useProto } from "@/state/store";
+import { NoteVisibilityMenu } from "./NoteVisibilityMenu";
 import { RecordNoteBody } from "./RecordNoteBody";
 
 export type NoteLeaveGuard = MutableRefObject<
@@ -36,15 +38,7 @@ export function RecordNotePage({
 }) {
   const { state, actions } = useProto();
   const [initial] = useState<NoteDraft>(() =>
-    link
-      ? noteDraft(link)
-      : {
-          title: "",
-          body: "",
-          images: [],
-          list: "",
-          visibility: state.team ? "team" : "private",
-        }
+    link ? noteDraft(link) : newNoteDraft()
   );
   const [draft, setDraft] = useState(initial);
   const [pending, setPending] = useState(0);
@@ -55,11 +49,13 @@ export function RecordNotePage({
   const leave = useRef<(() => void) | null>(null);
   const page = useRef<HTMLDivElement>(null);
   const writable = canWriteRecordNote(state, link);
+  const effectiveVisibility = state.team ? draft.visibility : "private";
+  const initialVisibility = state.team ? initial.visibility : "private";
   const changed =
     draft.title !== initial.title ||
     draft.body !== initial.body ||
     draft.list !== initial.list ||
-    draft.visibility !== initial.visibility ||
+    effectiveVisibility !== initialVisibility ||
     draft.images.length !== initial.images.length ||
     draft.images.some(
       (im, i) =>
@@ -67,10 +63,11 @@ export function RecordNotePage({
         (draft.imageOffsets?.[i] ?? draft.body.length) !==
           (initial.imageOffsets?.[i] ?? initial.body.length)
     );
-  const dirty = changed || pending > 0;
   const filled = Boolean(
     draft.title.trim() || draft.body.trim() || draft.images.length
   );
+  // 新建笔记未输入正文/标题/图片前，仅切换可见范围不触发「未保存」挽留弹窗。
+  const dirty = (link ? changed : filled) || pending > 0;
   const stale = useMemo(
     () => !!link && !isCurrentNoteDraft(initial, link),
     [initial, link]
@@ -215,64 +212,127 @@ export function RecordNotePage({
               setDraft(current => ({ ...current, title: e.target.value }))
             }
             placeholder={tx("笔记标题")}
-            className="w-full rounded-sm bg-transparent text-[24px] font-semibold leading-snug text-paper placeholder:text-paper-3/75 focus-visible:outline-cinnabar-text/60"
+            className="w-full bg-transparent text-[24px] font-semibold leading-snug tracking-[-0.015em] text-paper placeholder:text-paper-3/50 outline-none"
           />
         ) : (
-          <h2 className="break-words text-[24px] font-semibold text-paper [overflow-wrap:anywhere]">
+          <h2 className="break-words text-[24px] font-semibold leading-snug tracking-[-0.015em] text-paper [overflow-wrap:anywhere]">
             {draft.title}
           </h2>
         )}
-        <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px] text-paper-3">
-          {(writable || draft.list) && (
-            <label className="inline-flex min-w-0 items-center gap-1.5">
-              <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {writable ? (
-                <input
-                  aria-label={tx("所属列表")}
-                  placeholder={tx("添加到列表")}
-                  title={tx("输入新列表名，或选择已有列表")}
-                  maxLength={80}
-                  list="record-note-lists"
-                  value={draft.list}
-                  onChange={e =>
-                    setDraft(current => ({ ...current, list: e.target.value }))
-                  }
-                  className="h-7 w-36 rounded bg-transparent px-1 text-paper-2 placeholder:text-paper-3 hover:bg-paper/[0.04] focus-visible:outline-cinnabar-text/60"
-                />
-              ) : (
-                <span>{draft.list}</span>
-              )}
-            </label>
+        <div className="mt-3">
+          {writable && groups.length > 0 && (
+            <datalist id="record-note-lists">
+              {groups.map(g => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
           )}
-          <datalist id="record-note-lists">
-            {groups.map(g => (
-              <option key={g} value={g} />
-            ))}
-          </datalist>
-          {state.team &&
-            (writable ? (
-              <Segmented
-                size="xs"
-                label={tx("谁能看到")}
-                value={draft.visibility}
-                onChange={visibility =>
-                  setDraft(current => ({ ...current, visibility }))
-                }
-                options={[
-                  { value: "team", label: tx("亲友团") },
-                  { value: "private", label: tx("仅自己") },
-                ]}
-              />
-            ) : (
-              <span>
-                {draft.visibility === "team" ? tx("亲友团") : tx("仅自己")}
-              </span>
-            ))}
-        </div>
-        <div className="mt-5">
           <RecordNoteBody
             initial={initial}
             editable={writable}
+            meta={
+              <>
+                {(writable || draft.list) &&
+                  (writable ? (
+                    <label className="-ml-2 inline-flex h-7 max-w-[220px] cursor-text items-center gap-1.5 rounded-md px-2 text-[12px] text-paper-3 transition-colors hover:bg-paper/[0.06] hover:text-paper-2 focus-within:bg-paper/[0.07] focus-within:text-paper">
+                      <FolderOpen
+                        className={cn(
+                          "h-3.5 w-3.5 shrink-0",
+                          draft.list.trim() && "text-paper-2"
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="inline-grid min-w-0 items-center">
+                        <span
+                          aria-hidden="true"
+                          className="invisible col-start-1 row-start-1 whitespace-pre text-[12px]"
+                        >
+                          {draft.list || tx("添加到列表")}
+                        </span>
+                        <input
+                          aria-label={tx("所属列表")}
+                          placeholder={tx("添加到列表")}
+                          title={tx("输入新列表名，或选择已有列表")}
+                          maxLength={80}
+                          size={1}
+                          list={
+                            groups.length > 0 ? "record-note-lists" : undefined
+                          }
+                          value={draft.list}
+                          onChange={e =>
+                            setDraft(current => ({
+                              ...current,
+                              list: e.target.value,
+                            }))
+                          }
+                          className="col-start-1 row-start-1 w-full min-w-0 bg-transparent text-[12px] text-paper-2 placeholder:text-paper-3 outline-none"
+                        />
+                      </span>
+                    </label>
+                  ) : (
+                    <span className="inline-flex h-7 items-center gap-1.5 text-[12px] text-paper-3">
+                      <FolderOpen
+                        className="h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>{draft.list}</span>
+                    </span>
+                  ))}
+                {(writable || draft.list) && (
+                  <span
+                    aria-hidden="true"
+                    className="mx-1 h-3 w-px shrink-0 bg-paper/[0.10]"
+                  />
+                )}
+                {state.team ? (
+                  writable ? (
+                    <NoteVisibilityMenu
+                      variant="page"
+                      value={draft.visibility}
+                      teamName={state.team.name}
+                      onChange={visibility =>
+                        setDraft(current => ({ ...current, visibility }))
+                      }
+                    />
+                  ) : (
+                    <span
+                      className={cn(
+                        "inline-flex h-7 items-center gap-1.5 text-[12px]",
+                        draft.visibility === "team"
+                          ? "text-jade"
+                          : "text-paper-3"
+                      )}
+                    >
+                      {draft.visibility === "team" ? (
+                        <Users
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Lock
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {draft.visibility === "team"
+                        ? tx("亲友团可见")
+                        : tx("仅自己可见")}
+                    </span>
+                  )
+                ) : (
+                  <span
+                    title={tx("加入亲友团后可改为亲友团可见")}
+                    className="inline-flex h-7 items-center gap-1.5 px-1 text-[12px] text-paper-3"
+                  >
+                    <Lock
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    {tx("仅自己可见")}
+                  </span>
+                )}
+              </>
+            }
             onChange={value => setDraft(current => ({ ...current, ...value }))}
             onPending={setPending}
           />

@@ -39,6 +39,7 @@ import {
   openManager,
 } from "@/lib/desktop";
 import { tx } from "@/lib/i18n";
+import { privatizeOwnLinks } from "@/lib/recordNotes";
 import { me, useProto, type ProtoState } from "@/state/store";
 import {
   clearAccount,
@@ -110,7 +111,9 @@ export interface TeamSession {
   refreshLogin: () => Promise<string | null>;
   /** 设置或修改登录密码。第一次两项都要填 */
   setLogin: (p: SetAccountRequest) => Promise<void>;
-  logout: () => Promise<void>;
+  logout: (opts?: {
+    retractNotes?: boolean;
+  }) => Promise<{ retracted: number; expired?: boolean }>;
   /** memberId 是本地 id（自己是 ME_ID） */
   loginCode: (memberId?: string) => Promise<LoginCodeResponse>;
   updateMe: (p: { name?: string; avatar?: CharacterAvatar }) => Promise<void>;
@@ -652,7 +655,9 @@ export function createEngine(d: EngineDeps) {
         leaveLocal(d.account());
         toast(
           "error",
-          tx("登录已失效，已退出亲友团。你自己的角色、配装和便签都还在")
+          tx(
+            "登录已失效，已退出亲友团。你自己的角色、配装、笔记和便签都还在，笔记已转为仅自己可见"
+          )
         );
         return;
       }
@@ -776,7 +781,10 @@ export function createEngine(d: EngineDeps) {
       pendingConflict: null,
     };
     if (mode === "create") {
-      d.actions().applyTeam(() => base);
+      d.actions().applyTeam(st => ({
+        ...base,
+        links: privatizeOwnLinks(st.links),
+      }));
     } else {
       const plan = prepareJoin(collectionsOf(s));
       acc = { ...acc, pending: plan.pending };
@@ -907,18 +915,74 @@ export function createEngine(d: EngineDeps) {
     });
   }
 
-  async function logout() {
+  async function logout(opts: { retractNotes?: boolean } = {}) {
     const a = d.account();
-    if (!a) return;
+    if (!a) return { retracted: 0 };
     await backup();
-    // 先把没推完的改动推上去；连不上也照样退出
-    await run("push").catch(() => {});
+    let retracted = 0;
+    if (opts.retractNotes) {
+      const targetIds = d
+        .state()
+        .links.filter(l => l.by === ME_ID && l.visibility === "team")
+        .map(l => l.id);
+      if (targetIds.length) {
+        const targets = new Set(targetIds);
+        d.actions().applyTeam(st => ({
+          links: st.links.map(l =>
+            targets.has(l.id) ? { ...l, visibility: "private" } : l
+          ),
+        }));
+        try {
+          await run("push", { force: true });
+        } catch {
+          /* 下方统一按影子快照核验每篇是否真正写入服务器 */
+        }
+        const afterAcc = d.account();
+        // 推送期间若因 401 已按退出处理，则直接结束
+        if (!afterAcc || afterAcc.token !== a.token)
+          return { retracted: 0, expired: true };
+        const afterState = d.state();
+        const unconfirmed = targetIds.filter(id => {
+          const cur = afterState.links.find(l => l.id === id);
+          if (!cur) return false;
+          const key = entityKey("link", id);
+          const sh = afterAcc.shadow[key];
+          return (
+            cur.visibility !== "private" ||
+            !sh ||
+            sh.h !== hashJson(cur) ||
+            key in afterAcc.rejected
+          );
+        });
+        if (unconfirmed.length) {
+          const revert = new Set(unconfirmed);
+          d.actions().applyTeam(st => ({
+            links: st.links.map(l =>
+              revert.has(l.id) ? { ...l, visibility: "team" } : l
+            ),
+          }));
+          throw new TeamApiError(
+            "server_error",
+            0,
+            "未能收回团内公开笔记，已保留登录状态，请检查网络后重试"
+          );
+        }
+        retracted = targetIds.length;
+      }
+    } else {
+      // 先把没推完的改动推上去；连不上也照样退出
+      await run("push").catch(() => {});
+      const afterAcc = d.account();
+      if (!afterAcc || afterAcc.token !== a.token)
+        return { retracted: 0, expired: true };
+    }
     try {
       await teamApi.logout(a.token);
     } catch {
       /* 令牌在服务器上留着也没关系，本机已经删了 */
     }
     leaveLocal(d.account() ?? a);
+    return { retracted };
   }
 
   const need = () => {

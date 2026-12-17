@@ -92,7 +92,13 @@ export function Segmented<T extends string>({
   size = "sm",
   label,
 }: {
-  options: { value: T; label: ReactNode; disabled?: boolean; title?: string }[];
+  options: {
+    value: T;
+    label: ReactNode;
+    disabled?: boolean;
+    title?: string;
+    activeClassName?: string;
+  }[];
   value: T;
   onChange: (v: T) => void;
   size?: "xs" | "sm" | "md";
@@ -123,7 +129,8 @@ export function Segmented<T extends string>({
                   ? "h-7 px-3 text-[13px]"
                   : "h-6 px-2.5 text-[12.5px]",
               active
-                ? "bg-paper/[0.10] text-paper shadow-[0_1px_0_rgb(255_255_255/0.05)_inset]"
+                ? (o.activeClassName ??
+                  "bg-paper/[0.10] text-paper shadow-[0_1px_0_rgb(255_255_255/0.05)_inset]")
                 : "text-paper-3 hover:text-paper"
             )}
           >

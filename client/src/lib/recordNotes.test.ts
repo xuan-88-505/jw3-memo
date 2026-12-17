@@ -9,7 +9,10 @@ import {
 import { parseData, serializeData, type ProtoState } from "@/state/store";
 import {
   canWriteRecordNote,
+  newNoteDraft,
+  privatizeOwnLinks,
   recordNoteChange,
+  recordNoteVisibilityChange,
   validNoteDraft,
 } from "./recordNotes";
 import { mergePersisted } from "./team/merge";
@@ -105,6 +108,7 @@ describe("记录笔记：创建和更新", () => {
     expect(save(state(), null, draft({ list: "   " }))!.links[0].list).toBe("");
   });
   it("个人状态不意外共享，团队中的本人可按选择切换可见范围", () => {
+    expect(newNoteDraft().visibility).toBe("private");
     expect(
       save(state(), null, draft({ visibility: "team" }))!.links[0].visibility
     ).toBe("private");
@@ -124,6 +128,92 @@ describe("记录笔记：创建和更新", () => {
     expect(
       visibleLinks([old({ by: "other" }), updated.links[0]], "me")
     ).toEqual([updated.links[0]]);
+  });
+  it("快捷修改可见范围：支持双向切换、不改排序时间，拒绝个人态公开/他人/只读/离线", () => {
+    const team = { name: "团", inviteCode: "" };
+    const own = {
+      ...old({ visibility: "private", updatedAt: at }),
+      future: { kept: true },
+    };
+    const opened = recordNoteVisibilityChange(state([own], team), own.id, "team")!;
+    expect(opened.id).toBe(own.id);
+    expect(opened.links[0]).toMatchObject({
+      id: own.id,
+      visibility: "team",
+      updatedAt: at,
+      title: own.title,
+      future: { kept: true },
+    });
+    expect(own.visibility).toBe("private");
+    // 无变化直接返回 null，不重复写盘
+    expect(
+      recordNoteVisibilityChange(state(opened.links, team), own.id, "team")
+    ).toBeNull();
+    const closed = recordNoteVisibilityChange(
+      state(opened.links, team),
+      own.id,
+      "private"
+    )!;
+    expect(closed.links[0].visibility).toBe("private");
+    // 个人状态拒绝改为亲友团可见
+    expect(recordNoteVisibilityChange(state([own]), own.id, "team")).toBeNull();
+    // 非法值、缺失/重号 id、他人条目、只读、离线一律拒绝
+    expect(
+      recordNoteVisibilityChange(state([own], team), own.id, "public" as never)
+    ).toBeNull();
+    expect(
+      recordNoteVisibilityChange(state([own], team), "missing", "team")
+    ).toBeNull();
+    expect(
+      recordNoteVisibilityChange(state([own, own], team), own.id, "team")
+    ).toBeNull();
+    const others = old({ by: "other", visibility: "team" });
+    expect(
+      recordNoteVisibilityChange(state([others], team), others.id, "private")
+    ).toBeNull();
+    expect(
+      recordNoteVisibilityChange(
+        {
+          ...state([own], team),
+          members: [{ id: "me", role: "viewer" }] as ProtoState["members"],
+        },
+        own.id,
+        "team"
+      )
+    ).toBeNull();
+    expect(
+      recordNoteVisibilityChange(
+        { ...state([own], team), dataState: "offline" },
+        own.id,
+        "team"
+      )
+    ).toBeNull();
+  });
+  it("privatizeOwnLinks 仅保留本人笔记并统一转为仅自己可见，不修改原对象", () => {
+    const mineTeam = {
+      ...old({ id: "mine-team", by: "me", visibility: "team" }),
+      future: { kept: true },
+    };
+    const minePrivate = old({ id: "mine-priv", by: "me", visibility: "private" });
+    const otherTeam = old({ id: "other-team", by: "other", visibility: "team" });
+    const otherPrivate = old({
+      id: "other-priv",
+      by: "other",
+      visibility: "private",
+    });
+    const out = privatizeOwnLinks([
+      mineTeam,
+      minePrivate,
+      otherTeam,
+      otherPrivate,
+    ]);
+    expect(out.map(l => [l.id, l.visibility])).toEqual([
+      ["mine-team", "private"],
+      ["mine-priv", "private"],
+    ]);
+    expect(out[0]).toMatchObject({ future: { kept: true } });
+    expect(mineTeam.visibility).toBe("team");
+    expect(out[1]).toBe(minePrivate);
   });
   it("更新保留 id、创建人、创建时间、未知字段，不修改原对象", () => {
     const link = { ...old(), future: { kept: true } };

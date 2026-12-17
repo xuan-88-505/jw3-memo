@@ -3,6 +3,7 @@ import {
   extractUrls,
   isCurrentNoteDraft,
   noteTitle,
+  type LinkVisibility,
   type NoteDraft,
   type SharedLink,
 } from "@/data/links";
@@ -17,6 +18,49 @@ export function canWriteRecordNote(s: NoteState, link?: SharedLink): boolean {
     (role === "admin" || role === "editor") &&
     (!link || link.by === ME_ID)
   );
+}
+
+/** 新建笔记默认仅自己可见，需要时再显式改为亲友团可见。 */
+export function newNoteDraft(): NoteDraft {
+  return {
+    title: "",
+    body: "",
+    images: [],
+    list: "",
+    visibility: "private",
+  };
+}
+
+/** 仅保留本人笔记并统一转为仅自己可见，防止退团、建团、入团或导入备份时误公开。 */
+export function privatizeOwnLinks(links: SharedLink[]): SharedLink[] {
+  return links
+    .filter(l => l.by === ME_ID)
+    .map(l =>
+      l.visibility === "private" ? l : { ...l, visibility: "private" as const }
+    );
+}
+
+/** 仅更新单条笔记的可见范围；不改 updatedAt，避免列表行跳位。 */
+export function recordNoteVisibilityChange(
+  s: NoteState,
+  id: string,
+  visibility: LinkVisibility
+): { id: string; links: SharedLink[] } | null {
+  if (visibility !== "team" && visibility !== "private") return null;
+  if (!id || !canWriteRecordNote(s)) return null;
+  const matches = s.links.filter(l => l.id === id);
+  const existing = matches[0];
+  if (matches.length !== 1 || !canWriteRecordNote(s, existing)) return null;
+  if (!s.team && visibility === "team") return null;
+  if (existing.visibility === visibility) return null;
+  const saved: SharedLink = {
+    ...existing,
+    visibility,
+  };
+  return {
+    id,
+    links: s.links.map(l => (l.id === id ? saved : l)),
+  };
 }
 
 /** 只验证可持久化的笔记字段；不截断正文、图片或列表名。 */

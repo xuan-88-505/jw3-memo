@@ -25,6 +25,7 @@ import {
 import { cn } from "@/lib/utils";
 import { InlineModal } from "@/components/common/overlay";
 import { ROLE_LABEL, relativeTime } from "@/lib/format";
+import { canWriteRecordNote } from "@/lib/recordNotes";
 import { teamErrorText, useTeam } from "@/lib/team/TeamSync";
 import { LoginCodeDialog } from "./LoginCodeDialog";
 import { LoginPasswordDialog, NicknameDialog } from "./AccountDialogs";
@@ -243,6 +244,8 @@ function AccountGroup() {
   const [nickOpen, setNickOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [retractNotes, setRetractNotes] = useState(false);
+  const [leaveError, setLeaveError] = useState("");
   const [busy, setBusy] = useState(false);
   const token = session?.account?.token;
   const offlineNow = state.dataState === "offline";
@@ -297,14 +300,40 @@ function AccountGroup() {
         : "",
   ].filter(Boolean);
 
+  const sharedNoteCount = state.links.filter(
+    l => l.by === ME_ID && l.visibility === "team"
+  ).length;
+  const canRetract =
+    sharedNoteCount > 0 &&
+    (self?.role === "admin" || self?.role === "editor");
+  const openLeave = () => {
+    setRetractNotes(false);
+    setLeaveError("");
+    setLeaving(true);
+  };
+
   const logout = async () => {
     setBusy(true);
+    setLeaveError("");
+    const doRetract =
+      retractNotes && canRetract && !offline && canWriteRecordNote(state);
     try {
-      await session.logout();
+      const res = await session.logout({ retractNotes: doRetract });
       setLeaving(false);
-      actions.toast("manager", "success", tx("已退出登录，数据已备份"));
+      setRetractNotes(false);
+      if (!res.expired) {
+        actions.toast(
+          "manager",
+          "success",
+          res.retracted > 0
+            ? tx("已收回 {0} 篇公开笔记并退出登录，数据已备份", res.retracted)
+            : tx("已退出登录，数据已备份")
+        );
+      }
     } catch (err) {
-      actions.toast("manager", "error", teamErrorText(err));
+      const msg = teamErrorText(err);
+      setLeaveError(msg);
+      actions.toast("manager", "error", msg);
     } finally {
       setBusy(false);
     }
@@ -373,9 +402,9 @@ function AccountGroup() {
       </SettingRow>
       <SettingRow
         title={tx("退出登录")}
-        desc={tx("退出前自动备份。你的角色、方案、配装和便签留在本机")}
+        desc={tx("退出前自动备份。你的角色、方案、配装、笔记和便签留在本机")}
       >
-        <Btn size="sm" variant="danger" onClick={() => setLeaving(true)}>
+        <Btn size="sm" variant="danger" onClick={openLeave}>
           {tx("退出登录")}
         </Btn>
       </SettingRow>
@@ -388,16 +417,20 @@ function AccountGroup() {
       />
       <InlineModal
         open={leaving}
-        onClose={() => !busy && setLeaving(false)}
+        onClose={() => {
+          if (busy) return;
+          setLeaving(false);
+          setLeaveError("");
+        }}
         title={tx("退出亲友团登录？")}
         description={
           username
             ? tx(
-                "本机会先备份一份数据。别人的角色和共用的记录会从本机移除，用用户名「{0}」和密码可以再登录。",
+                "本机会先备份一份数据。别人的角色和共用的记录会从本机移除，你的笔记会留在本机并转为仅自己可见；用用户名「{0}」和密码可以再登录。",
                 username
               )
             : tx(
-                "本机会先备份一份数据。别人的角色和共用的记录会从本机移除。你还没设置登录密码，之后要用登录码或邀请码才能再登录。"
+                "本机会先备份一份数据。别人的角色和共用的记录会从本机移除，你的笔记会留在本机并转为仅自己可见。你还没设置登录密码，之后要用登录码或邀请码才能再登录。"
               )
         }
         footer={
@@ -405,7 +438,10 @@ function AccountGroup() {
             <Btn
               variant="ghost"
               size="md"
-              onClick={() => setLeaving(false)}
+              onClick={() => {
+                setLeaving(false);
+                setLeaveError("");
+              }}
               disabled={busy}
             >
               {tx("取消")}
@@ -423,7 +459,64 @@ function AccountGroup() {
             </Btn>
           </>
         }
-      />
+      >
+        {sharedNoteCount > 0 && (
+          <div className="mt-1 rounded-md bg-paper/[0.035] px-3 py-2.5 ring-1 ring-inset ring-paper/[0.08]">
+            {canRetract ? (
+              <>
+                <label
+                  className={cn(
+                    "flex items-start gap-2 text-[13px] text-paper",
+                    offline || busy ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={retractNotes && !offline}
+                    disabled={offline || busy}
+                    onChange={e => {
+                      setRetractNotes(e.target.checked);
+                      setLeaveError("");
+                    }}
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--color-cinnabar)]"
+                  />
+                  <span>
+                    {tx(
+                      "退出前将我公开的 {0} 篇笔记从亲友团收回",
+                      sharedNoteCount
+                    )}
+                  </span>
+                </label>
+                <p className="mt-1.5 pl-5.5 text-[12px] leading-relaxed text-paper-3">
+                  {offline
+                    ? tx("离线时无法从团里收回，仅本机改为仅自己可见")
+                    : retractNotes
+                      ? tx(
+                          "会先把这 {0} 篇改为仅自己可见并同步给团员；若收回失败将保留登录状态",
+                          sharedNoteCount
+                        )
+                      : tx(
+                          "不勾选时，这 {0} 篇在原亲友团里仍对团员可见",
+                          sharedNoteCount
+                        )}
+                </p>
+              </>
+            ) : (
+              <p className="text-[12px] leading-relaxed text-paper-3">
+                {tx(
+                  "你此前公开的 {0} 篇笔记在原亲友团里仍对团员可见。",
+                  sharedNoteCount
+                )}
+              </p>
+            )}
+          </div>
+        )}
+        {leaveError && (
+          <p role="alert" className="mt-2.5 text-[12.5px] text-cinnabar-text">
+            {leaveError}
+          </p>
+        )}
+      </InlineModal>
     </SettingGroup>
   );
 }

@@ -182,6 +182,18 @@ export function ToastStack({
             />
           )}
           <span className="min-w-0">{t.text}</span>
+          {t.action && (
+            <button
+              type="button"
+              onClick={() => {
+                actions.dismissToast(t.id);
+                t.action?.onClick();
+              }}
+              className="ml-1 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[12px] font-medium text-cinnabar-text transition-colors hover:bg-paper/[0.08] hover:text-paper focus-visible:outline-cinnabar-text"
+            >
+              {t.action.label}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => actions.dismissToast(t.id)}

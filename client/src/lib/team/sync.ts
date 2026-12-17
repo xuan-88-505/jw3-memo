@@ -15,6 +15,7 @@ import {
 } from "@shared/teamApi";
 import { ME_ID } from "@/data/seed";
 import type { Scheme, SchemeVersion } from "@/data/types";
+import { privatizeOwnLinks } from "@/lib/recordNotes";
 import { copyTalentFields } from "@/lib/talentSets";
 import type { Draft as SchemeDraft, PendingConflict } from "@/state/store";
 import type { PendingLocal, ShadowEntry } from "./account";
@@ -504,7 +505,7 @@ export function prepareJoin(c: Collections): JoinPlan {
       raidLogs: [],
       blacklist: [],
       characters: c.characters.filter(x => x.ownerId === ME_ID),
-      links: c.links.filter(x => x.by === ME_ID),
+      links: privatizeOwnLinks(c.links),
     },
     pending: {
       schemes: c.schemes,
@@ -560,7 +561,7 @@ export function prepareLeave(
     characters: c.characters.filter(x => x.ownerId === ME_ID),
     raidLogs: c.raidLogs.filter(x => x.by === ME_ID),
     blacklist: c.blacklist.filter(x => x.by === ME_ID),
-    links: c.links.filter(x => x.by === ME_ID),
+    links: privatizeOwnLinks(c.links),
   };
   const back = pending ? mergePending(base, pending) : {};
   return { ...base, ...back };

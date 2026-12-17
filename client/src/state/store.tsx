@@ -1,7 +1,12 @@
 import { clampSize, type PanelSize } from "@/lib/panelSize";
 import { flushSync } from "react-dom";
 import { nanoid } from "nanoid";
-import { canWriteRecordNote, recordNoteChange } from "@/lib/recordNotes";
+import {
+  canWriteRecordNote,
+  privatizeOwnLinks,
+  recordNoteChange,
+  recordNoteVisibilityChange,
+} from "@/lib/recordNotes";
 export { canWriteRecordNote } from "@/lib/recordNotes";
 import {
   installPanelHoldListener,
@@ -126,11 +131,16 @@ function randSuffix() {
 }
 
 export type ToastSurface = "panel" | "manager";
+export interface UiToastAction {
+  label: string;
+  onClick: () => void;
+}
 export interface UiToast {
   id: number;
   surface: ToastSurface;
   kind: "success" | "error" | "info";
   text: string;
+  action?: UiToastAction;
 }
 
 export interface Draft {
@@ -1042,19 +1052,61 @@ function useActions(
     const toast = (
       surface: ToastSurface,
       kind: UiToast["kind"],
-      text: string
+      text: string,
+      action?: UiToastAction
     ) => {
       const id = toastSeq++;
       update(s => ({
         toasts: [
           ...s.toasts.filter(t => t.surface !== surface),
-          { id, surface, kind, text },
+          { id, surface, kind, text, ...(action ? { action } : {}) },
         ],
       }));
       window.setTimeout(
         () => update(s => ({ toasts: s.toasts.filter(t => t.id !== id) })),
-        2600
+        action ? 4200 : 2600
       );
+    };
+
+    const setRecordNoteVisibility = async (
+      id: string,
+      visibility: LinkVisibility,
+      opts?: { undoable?: boolean }
+    ) => {
+      let prevVis: LinkVisibility | null = null;
+      const savedId = await noteCommit.current(s => {
+        const res = recordNoteVisibilityChange(s, id, visibility);
+        if (res) {
+          prevVis = s.links.find(l => l.id === id)?.visibility ?? null;
+        }
+        return res;
+      });
+      if (savedId) {
+        const revertTo = prevVis;
+        const undo: UiToastAction | undefined =
+          opts?.undoable !== false && revertTo && revertTo !== visibility
+            ? {
+                label: tx("撤销"),
+                onClick: () => {
+                  void setRecordNoteVisibility(id, revertTo, {
+                    undoable: false,
+                  });
+                },
+              }
+            : undefined;
+        toast(
+          "manager",
+          "success",
+          visibility === "team"
+            ? tx("已设为亲友团可见")
+            : tx("已设为仅自己可见"),
+          undo
+        );
+        return true;
+      }
+      if (!isDataHold())
+        toast("manager", "error", tx("未能修改可见范围，请重试"));
+      return false;
     };
 
     /** 把草稿存成新版本。管理窗口保存草稿、面板里直接新建都走这里 */
@@ -1181,6 +1233,8 @@ function useActions(
       importData: (data: Partial<ProtoState>) => {
         const rest = { ...data };
         delete rest.team;
+        if (Array.isArray(rest.links))
+          rest.links = privatizeOwnLinks(rest.links);
         patch({
           ...rest,
           drafts: {},
@@ -2031,6 +2085,7 @@ function useActions(
             members: [
               { ...self, role: "admin", joinedAt: new Date().toISOString() },
             ],
+            links: privatizeOwnLinks(s.links),
             dataState: "normal",
           };
         }),
@@ -2071,7 +2126,7 @@ function useActions(
             raidLogs: [...s.raidLogs, ...data.raidLogs],
             blacklist: [...s.blacklist, ...data.blacklist],
             // 自己原来的链接保持原样（没加入时都是仅自己），可以逐条改成亲友团可见
-            links: [...s.links, ...data.links],
+            links: [...privatizeOwnLinks(s.links), ...data.links],
             activeCharId: myChars.some(c => c.id === s.activeCharId)
               ? s.activeCharId
               : (myChars[0]?.id ?? s.activeCharId),
@@ -2132,17 +2187,51 @@ function useActions(
       saveRecordNote: async (id: string | null, draft: NoteDraft) => {
         const createdId = `l${nanoid()}`;
         const at = new Date().toISOString();
-        const savedId = await noteCommit.current(s =>
-          recordNoteChange(s, id, draft, createdId, at)
-        );
-        if (savedId)
-          toast(
-            "manager",
-            "success",
-            id === null ? tx("已记下") : tx("已保存修改")
-          );
+        let meta: {
+          inTeam: boolean;
+          prevVis: LinkVisibility | null;
+          nextVis: LinkVisibility;
+        } | null = null;
+        const savedId = await noteCommit.current(s => {
+          const res = recordNoteChange(s, id, draft, createdId, at);
+          if (res) {
+            const prevVis =
+              id === null
+                ? null
+                : (s.links.find(l => l.id === id)?.visibility ?? null);
+            const saved = res.links.find(l => l.id === res.id);
+            meta = {
+              inTeam: !!s.team,
+              prevVis,
+              nextVis: saved?.visibility ?? "private",
+            };
+          }
+          return res;
+        });
+        if (savedId) {
+          const m = meta as {
+            inTeam: boolean;
+            prevVis: LinkVisibility | null;
+            nextVis: LinkVisibility;
+          } | null;
+          const msg =
+            id === null
+              ? m?.inTeam
+                ? m.nextVis === "team"
+                  ? tx("已记下 · 亲友团可见")
+                  : tx("已记下 · 仅自己可见")
+                : tx("已记下")
+              : m?.inTeam && m.prevVis && m.prevVis !== m.nextVis
+                ? m.nextVis === "team"
+                  ? tx("已保存 · 已对亲友团可见")
+                  : tx("已保存 · 已改为仅自己可见")
+                : tx("已保存修改");
+          toast("manager", "success", msg);
+        }
         return savedId;
       },
+      /** 修改单条笔记可见范围，同样等待本机写盘确认。 */
+      setRecordNoteVisibility,
       // 记录：链接。返回实际加了几条（已有的地址跳过）
       addLinks: (urls: string[], visibility: LinkVisibility) => {
         if (!canWriteRecordNote(stateRef.current)) return 0;
