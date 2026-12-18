@@ -1390,7 +1390,7 @@
 - [x] 名单为空（`state.blacklist` 0 条）时不显示查人行，加人用右上角「加入避雷」；删光最后一条后查人行一起消失。
 - [x] 只改避雷 tab：「加入避雷」弹窗、打本表单里的查找框仍然撑满；查到人后的角色卡片和命中列表宽度（max 640）不变。
 - [x] `tsc`、`pnpm test` 185 项；界面测试 `/tmp/blk/ui_blk.py`（24 项，已加进 `run_all.sh`）、`/tmp/ime/ime_test.py` 21 项通过。
-- [ ] 未打包，要等下次「打包」才进安装包。
+- [x] 已随 `v2.6.0` 打包发布。
 - [ ] 真机 Mac WKWebView 没测，沙箱里只能 Chromium。
 
 ## 换装满精炼与记录笔记（2026-12-01）
@@ -1406,4 +1406,12 @@
 - [x] 默认「仅自己可见」交互与视觉优化：新建空笔记只改权限后返回不再误弹「有未保存的修改」；未入团时列表去掉冗余权限标签、编辑页保留「仅自己可见」只读提示、保存反馈简洁；入团后「亲友团可见」采用玉色语义态，全行权限胶囊固定对齐；修改菜单附带当前亲友团名说明；改权限弹出带「撤销」按钮的提示并支持一键回滚写盘；同列表同时存在私密与公开笔记时展示轻量筛选（全部 / 仅自己 / 亲友团），单类清空自动隐藏并回「全部」。
 - [x] 编辑页 UI 精简重排（2026-12-17）：将「添加到列表」（改为贴合内容自适应宽度，消除固定 `w-36` 空洞）、可见范围（由厚重描边 `Segmented` 改为与列表页统一的轻量下拉菜单 `NoteVisibilityMenu`，公开态用柔和玉色标识）及右侧「添加图片 / 阅读」收进同一条左右对齐的文档栏；去掉冗余「正文」标题栏与正文输入框聚焦时的生硬浅灰方块，点击空白书写区自动聚焦末行。
 - [x] 已补齐英/日/韩/西 4 语共 19 条新增词条（0 缺词、0 重复），通过 `pnpm check`、`DATABASE_URL= pnpm test`（22 文件 236 项）、`pnpm build` 及 Playwright 真机浏览器验收（`/manager` 主链路、中/英窄屏对齐、演示台 `/` 单机/只读/离线边界，0 报错）。
-- [ ] 本地已改，尚未提交推送远端、未打安装包；网页原型无 `TeamSyncProvider` 无法直接点击桌面端「设置 → 账号 → 退出登录」弹窗（已由同步引擎 4 项集成测试覆盖）；真机 Windows/Mac 及真实多端同步待打包或联调后确认。
+- [x] 已提交推送并打包发布 `v2.6.0`。
+- [ ] 网页原型无 `TeamSyncProvider`，桌面端「设置 → 账号 → 退出登录」弹窗真机点击与 Windows/Mac 真机覆盖更新/多端同步待实机验收。
+
+## 发布 2.6.0（2026-12-18）
+- 提交：`57ae952`（笔记权限、退团保护与编辑页 UI 优化）、`3a167d7`（四处版本号同步 `2.6.0`），标签 `v2.6.0`。
+- GitHub Actions 打包发布（run `50245764445`，约 17 分钟）：Windows、Mac universal、Mac aarch64、Mac x64 四个任务全部通过。
+- Release https://github.com/xuan-88-505/jw3-memo/releases/tag/v2.6.0 已标为 Latest（非草稿），共 9 个资产：`JW3-Memo_2.6.0_windows_x64-setup.exe`（10,195,282 字节）、`JW3-Memo_2.6.0_darwin_universal.dmg`（21,794,174 字节）、`JW3-Memo_2.6.0_darwin_universal.app.tar.gz`（21,623,622 字节）、`JW3-Memo_2.6.0_darwin_aarch64.app.tar.gz`（10,718,058 字节）、`JW3-Memo_2.6.0_darwin_x64.app.tar.gz`（11,025,196 字节）、3 个 `.sig` 与 `latest.json`。
+- 签名验签：`publish-update.mjs --self-test` 11/11 通过；3 个更新包签名并公钥验签通过，直传 Release 成功；公开 `releases/latest/download/latest.json` 回读与本地完全一致，各安装包 Range 下载均返回 206（Windows 文件头 `MZ`，Mac `.app.tar.gz` 文件头 gzip）；本地服务端 `/api/update/...` 实测对 `2.5.2` 返回 200（`2.6.0`）、对 `2.6.0` 返回 204。
+- 未验证：沙箱出网访问 `tongdiao-k5ujnxu8.manus.space` 返回 `403 ip_not_allowed`（未能在沙箱直测线上转发域名），客户端遇 403 会自动回退到 GitHub `latest.json`；真机 Windows / Mac 覆盖安装与一键更新待实测。
